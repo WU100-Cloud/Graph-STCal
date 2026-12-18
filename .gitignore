@@ -1,0 +1,5 @@
+.venv/
+__pycache__/
+*.pyc
+data/
+Graph-STCal_submission.zip
