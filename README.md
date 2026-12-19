@@ -13,7 +13,9 @@ python -m venv .venv
 
 ## 数据
 
-将 `metr-la.h5` 放到 `data/`，并准备 `data/graph_sensor_locations.csv`。
+从 [DCRNN 官方仓库](https://github.com/liyaguang/DCRNN) 提供的 [METR-LA 下载入口](https://drive.google.com/drive/folders/10FOTa6HXPqX8Pf5WRoRwcFnW9BrNZEIX) 获取 `metr-la.h5`，并从 [位置文件页面](https://github.com/liyaguang/DCRNN/blob/master/data/sensor_graph/graph_sensor_locations.csv) 获取 `graph_sensor_locations.csv`，分别放到 `data/` 下。Git 仓库不包含原始数据和可再生的预处理缓存。
+
+预处理将零值视为缺测（与 DCRNN 官方评估口径一致），历史输入只做前向填充；训练集均值用于传感器起始缺测，且只在训练段拟合。缺测的预测目标在训练、在线更新和评估中均被掩码排除。旧版结果因预处理和指标口径不同，不可直接比较。
 
 运行预处理：
 
@@ -34,6 +36,8 @@ python -m venv .venv
 .\.venv\Scripts\python.exe eval.py --mode drift
 .\.venv\Scripts\python.exe eval.py --mode ablation
 .\.venv\Scripts\python.exe plot_results.py
+.\.venv\Scripts\python.exe write_results.py
+.\.venv\Scripts\python.exe make_ppt.py
 ```
 
 ## 输出
@@ -41,6 +45,7 @@ python -m venv .venv
 - `checkpoints/base.pt`：训练好的 GCN-GRU。
 - `results_clean.json`、`results_drift.json`、`results_ablation.json`：指标结果。
 - `plots/`：MAE 对比图、消融图、预测曲线。
+- `实验结果.md`、`Graph-STCal_答辩.pptx`：由本次结果文件重新生成。
 
 ## 说明
 

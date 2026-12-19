@@ -16,6 +16,13 @@ def load_config(path: Path = ROOT / "config.yaml") -> dict:
         return yaml.safe_load(f)
 
 
+def causal_fill(values: np.ndarray, valid: np.ndarray, train_mean: np.ndarray) -> np.ndarray:
+    """Fill each sensor from its own past, using train mean only for the prefix."""
+    observed = np.where(valid, values, np.nan)
+    filled = pd.DataFrame(observed).ffill(axis=0).to_numpy(dtype=np.float32)
+    return np.where(np.isfinite(filled), filled, train_mean[None, :]).astype(np.float32)
+
+
 def load_clean_data(cfg: dict):
     """Return raw data, adjacency, train statistics, and split boundaries."""
     data_cfg = cfg["data"]
@@ -33,24 +40,29 @@ def load_clean_data(cfg: dict):
     column_indices = [h5_ids.index(int(sid)) for sid in loc[id_col]]
     values = np.array(values[:, column_indices], dtype=np.float32, copy=True)
 
-    values = pd.DataFrame(values).interpolate(
-        method="linear", limit_direction="both", axis=0
-    ).to_numpy(dtype=np.float32, copy=True)
-
     total_steps = len(values)
     train_end = int(total_steps * data_cfg["train_ratio"])
     val_end = int(total_steps * (data_cfg["train_ratio"] + data_cfg["val_ratio"]))
 
-    train_mean = np.nanmean(values[:train_end], axis=0)
-    train_std = np.nanstd(values[:train_end], axis=0) + 1e-6
-    residual_nan = np.isnan(values)
-    values[residual_nan] = np.take(train_mean, np.where(residual_nan)[1])
+    # METR-LA uses zero for missing speed readings. Preserve this mask for
+    # target loss/metrics; never train on an imputed label.
+    valid = np.isfinite(values) & (values > 0)
+    observed_train = np.where(valid[:train_end], values[:train_end], np.nan)
+    train_mean = np.nanmean(observed_train, axis=0)
+    train_std = np.nanstd(observed_train, axis=0) + 1e-6
+    if not np.isfinite(train_mean).all() or not np.isfinite(train_std).all():
+        raise ValueError("At least one sensor has no observed training values")
+
+    # Forward fill uses only observations at or before each time step. The
+    # initial gap of a sensor is filled with its training-set mean.
+    values = causal_fill(values, valid, train_mean)
 
     subset_nodes = int(data_cfg.get("subset_nodes", 0) or 0)
     selected = np.arange(values.shape[1])
     if subset_nodes and subset_nodes < values.shape[1]:
         selected = np.argsort(train_std)[::-1][:subset_nodes]
         values = values[:, selected]
+        valid = valid[:, selected]
         train_mean = train_mean[selected]
         train_std = train_std[selected]
 
@@ -60,6 +72,7 @@ def load_clean_data(cfg: dict):
 
     return (
         values,
+        valid,
         adj,
         train_mean.astype(np.float32),
         train_std.astype(np.float32),
@@ -125,7 +138,7 @@ def make_origins(total_steps: int, train_end: int, val_end: int, cfg: dict):
 
 def main():
     cfg = load_config()
-    values, adj, train_mean, train_std, total_steps, train_end, val_end = (
+    values, valid, adj, train_mean, train_std, total_steps, train_end, val_end = (
         load_clean_data(cfg)
     )
 
@@ -141,8 +154,12 @@ def main():
     x_train, y_train = build_windows(normalized, train_origins, input_len, output_len)
     x_val, y_val = build_windows(normalized, val_origins, input_len, output_len)
     x_test, y_test = build_windows(normalized, test_origins, input_len, output_len)
+    _, mask_train = build_windows(valid.astype(np.float32), train_origins, input_len, output_len)
+    _, mask_val = build_windows(valid.astype(np.float32), val_origins, input_len, output_len)
+    _, mask_test = build_windows(valid.astype(np.float32), test_origins, input_len, output_len)
 
     np.save(ROOT / data_cfg["raw_path"], values)
+    np.save(ROOT / data_cfg["valid_path"], valid)
     np.save(ROOT / data_cfg["adj_path"], adj)
     np.save(ROOT / data_cfg["mean_path"], train_mean)
     np.save(ROOT / data_cfg["std_path"], train_std)
@@ -152,9 +169,9 @@ def main():
         train_end=train_end,
         val_end=val_end,
     )
-    np.savez(ROOT / data_cfg["train_path"], x=x_train, y=y_train)
-    np.savez(ROOT / data_cfg["val_path"], x=x_val, y=y_val)
-    np.savez(ROOT / data_cfg["test_path"], x=x_test, y=y_test)
+    np.savez(ROOT / data_cfg["train_path"], x=x_train, y=y_train, mask=mask_train)
+    np.savez(ROOT / data_cfg["val_path"], x=x_val, y=y_val, mask=mask_val)
+    np.savez(ROOT / data_cfg["test_path"], x=x_test, y=y_test, mask=mask_test)
 
     print(
         f"T={total_steps}, N={values.shape[1]}, "

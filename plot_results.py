@@ -26,7 +26,7 @@ def make_bar_charts():
     drift = json.loads((ROOT / "results_drift.json").read_text())
     ablation = json.loads((ROOT / "results_ablation.json").read_text())
 
-    labels = ["Clean", "Drift"]
+    labels = ["Original test", "Drift (full test)"]
     base = [clean["base"]["mae"], drift["base"]["mae"]]
     full = [clean["graph_stcal"]["mae"], drift["graph_stcal"]["mae"]]
     x = np.arange(len(labels))
@@ -36,7 +36,7 @@ def make_bar_charts():
     ax.bar(x - width / 2, base, width, label="Base GCN-GRU")
     ax.bar(x + width / 2, full, width, label="Graph-STCal")
     ax.set_ylabel("MAE (mph)")
-    ax.set_title("Base vs Graph-STCal")
+    ax.set_title("MAE on observed targets")
     ax.set_xticks(x)
     ax.set_xticklabels(labels)
     ax.legend()
@@ -61,12 +61,12 @@ def make_curve():
     model, adj, means, stds, _ = load_model_and_adj(cfg)
     test = np.load(ROOT / cfg["data"]["test_path"])
     loader = DataLoader(
-        TensorDataset(torch.from_numpy(test["x"]), torch.from_numpy(test["y"])),
+        TensorDataset(torch.from_numpy(test["x"]), torch.from_numpy(test["y"]), torch.from_numpy(test["mask"])),
         batch_size=1,
         shuffle=False,
     )
 
-    base_pred, target = evaluate_base(model, loader, adj)
+    base_pred, target, mask = evaluate_base(model, loader, adj)
 
     calibrator = FreqCalibrator(
         num_nodes=base_pred.shape[1],
@@ -78,7 +78,7 @@ def make_curve():
         use_phase=cfg["calibration"]["use_phase"],
         use_bias=cfg["calibration"]["use_bias"],
     )
-    cal_pred, _ = evaluate_online(
+    cal_pred, _, _ = evaluate_online(
         model, calibrator, loader, adj, lr=cfg["calibration"]["lr"]
     )
 
@@ -88,6 +88,7 @@ def make_curve():
     length = 300
     idx = np.arange(start, start + length)
     true_curve = denorm(target[idx, sensor, horizon], means[sensor], stds[sensor])
+    true_curve = np.where(mask[idx, sensor, horizon].astype(bool), true_curve, np.nan)
     base_curve = denorm(base_pred[idx, sensor, horizon], means[sensor], stds[sensor])
     cal_curve = denorm(cal_pred[idx, sensor, horizon], means[sensor], stds[sensor])
 
