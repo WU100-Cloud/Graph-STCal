@@ -20,7 +20,10 @@ class FreqCalibrator(nn.Module):
         super().__init__()
         self.num_nodes = num_nodes
         self.horizon = horizon
-        self.groups = min(groups, horizon // 2 + 1)
+        bin_count = horizon // 2 + 1
+        if not 1 <= groups <= bin_count:
+            raise ValueError(f"groups must be between 1 and {bin_count} for horizon={horizon}")
+        self.groups = groups
         self.graph_alpha = graph_alpha
         self.use_amplitude = use_amplitude
         self.use_phase = use_phase
@@ -28,11 +31,12 @@ class FreqCalibrator(nn.Module):
 
         self.register_buffer("adj_norm", torch.from_numpy(adj.astype(np.float32)))
 
-        bin_count = horizon // 2 + 1
-        # Put the DC/mean bin in group 0 and the remaining bins in group 1.
+        # Group 0 contains DC. Partition the remaining bins across every
+        # configured group, so no calibration parameters are silently unused.
         group_ids = np.zeros(bin_count, dtype=np.int64)
         if self.groups > 1:
-            group_ids[1:] = 1
+            remaining = bin_count - 1
+            group_ids[1:] = 1 + np.arange(remaining) * (self.groups - 1) // remaining
         self.register_buffer("group_ids", torch.from_numpy(group_ids))
 
         self.lambda_a = nn.Parameter(torch.zeros(num_nodes, self.groups))
