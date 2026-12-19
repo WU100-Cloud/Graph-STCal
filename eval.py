@@ -145,7 +145,16 @@ def load_drift_test(cfg: dict, model, adj, means, stds, splits):
         drifted_norm, test_origins, data_cfg["input_len"], data_cfg["output_len"]
     )
     _, mask_test = build_windows(valid, test_origins, data_cfg["input_len"], data_cfg["output_len"])
-    return make_loader(x_test, y_test, mask_test)
+    return make_loader(x_test, y_test, mask_test), test_origins, shift_start
+
+
+def drift_window_masks(origins: np.ndarray, horizon: int, shift_start: int) -> dict:
+    """Partition windows by whether their target timestamps cross the shift."""
+    return {
+        "pre_drift": origins + horizon - 1 < shift_start,
+        "boundary": (origins < shift_start) & (origins + horizon - 1 >= shift_start),
+        "drift_only": origins >= shift_start,
+    }
 
 
 def run_clean(cfg: dict):
@@ -170,7 +179,7 @@ def run_clean(cfg: dict):
 def run_drift(cfg: dict):
     data_cfg = cfg["data"]
     model, adj, means, stds, splits = load_model_and_adj(cfg)
-    loader = load_drift_test(cfg, model, adj, means, stds, splits)
+    loader, origins, shift_start = load_drift_test(cfg, model, adj, means, stds, splits)
 
     base_pred, target, mask = evaluate_base(model, loader, adj)
     base_metrics = compute_metrics(base_pred, target, means, stds, mask)
@@ -181,8 +190,23 @@ def run_drift(cfg: dict):
     )
     cal_metrics = compute_metrics(cal_pred, target, means, stds, mask)
 
+    partitions = drift_window_masks(origins, data_cfg["output_len"], shift_start)
+    segmented = {}
+    for name, selected in partitions.items():
+        segmented[name] = {
+            "sample_count": int(selected.sum()),
+            "base": compute_metrics(base_pred[selected], target[selected], means, stds, mask[selected]),
+            "graph_stcal": compute_metrics(cal_pred[selected], target[selected], means, stds, mask[selected]),
+        }
+
     print_results("drift", base_metrics, cal_metrics)
-    return {"base": base_metrics, "graph_stcal": cal_metrics}
+    print_results("drift-only windows", segmented["drift_only"]["base"], segmented["drift_only"]["graph_stcal"])
+    return {
+        "base": base_metrics,
+        "graph_stcal": cal_metrics,
+        "shift_start_index": int(shift_start),
+        "segments": segmented,
+    }
 
 
 def run_ablation(cfg: dict):

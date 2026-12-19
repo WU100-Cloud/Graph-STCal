@@ -30,6 +30,8 @@ def add_bullet_slide(prs, title, bullets):
 def main():
     clean = json.loads((ROOT / "results_clean.json").read_text(encoding="utf-8"))
     drift = json.loads((ROOT / "results_drift.json").read_text(encoding="utf-8"))
+    drift_only = drift["segments"]["drift_only"]
+    boundary = drift["segments"]["boundary"]
     ablation = json.loads((ROOT / "results_ablation.json").read_text(encoding="utf-8"))
 
     def result_line(label, result):
@@ -74,9 +76,9 @@ def main():
         "主要结果",
         [
             result_line("原始测试集", clean),
-            result_line("注入周期漂移后（全测试段）", drift),
-            f"原始测试集 RMSE：{clean['base']['rmse']:.4f} → {clean['graph_stcal']['rmse']:.4f}",
-            f"指标只统计有效观测；有效标签数：{clean['base']['observed_count']:,}",
+            result_line("漂移区间完整窗口", drift_only),
+            result_line("漂移实验全测试段", drift),
+            f"漂移边界窗口 {boundary['sample_count']} 个，单独列于报告；以上 MAE 只统计有效观测",
         ],
     )
 

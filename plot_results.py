@@ -26,13 +26,14 @@ def make_bar_charts():
     drift = json.loads((ROOT / "results_drift.json").read_text())
     ablation = json.loads((ROOT / "results_ablation.json").read_text())
 
-    labels = ["Original test", "Drift (full test)"]
-    base = [clean["base"]["mae"], drift["base"]["mae"]]
-    full = [clean["graph_stcal"]["mae"], drift["graph_stcal"]["mae"]]
+    drift_only = drift["segments"]["drift_only"]
+    labels = ["Original test", "Drift (full test)", "Drift-only windows"]
+    base = [clean["base"]["mae"], drift["base"]["mae"], drift_only["base"]["mae"]]
+    full = [clean["graph_stcal"]["mae"], drift["graph_stcal"]["mae"], drift_only["graph_stcal"]["mae"]]
     x = np.arange(len(labels))
     width = 0.35
 
-    fig, ax = plt.subplots(figsize=(7, 4))
+    fig, ax = plt.subplots(figsize=(9, 4))
     ax.bar(x - width / 2, base, width, label="Base GCN-GRU")
     ax.bar(x + width / 2, full, width, label="Graph-STCal")
     ax.set_ylabel("MAE (mph)")
