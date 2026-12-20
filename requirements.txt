@@ -4,3 +4,4 @@ pandas
 h5py
 pyyaml
 matplotlib
+python-pptx
