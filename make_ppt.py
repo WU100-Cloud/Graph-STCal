@@ -1,6 +1,7 @@
 """Generate a simple defense PPT for the Graph-STCal project."""
 
 from pathlib import Path
+import json
 
 from pptx import Presentation
 from pptx.util import Inches, Pt
@@ -27,6 +28,18 @@ def add_bullet_slide(prs, title, bullets):
 
 
 def main():
+    clean = json.loads((ROOT / "results_clean.json").read_text(encoding="utf-8"))
+    drift = json.loads((ROOT / "results_drift.json").read_text(encoding="utf-8"))
+    drift_only = drift["segments"]["drift_only"]
+    boundary = drift["segments"]["boundary"]
+    ablation = json.loads((ROOT / "results_ablation.json").read_text(encoding="utf-8"))
+
+    def result_line(label, result):
+        base = result["base"]["mae"]
+        calibrated = result["graph_stcal"]["mae"]
+        change = (base - calibrated) / base * 100
+        return f"{label} MAE：{base:.4f} → {calibrated:.4f}；相对变化 {change:+.2f}%"
+
     prs = Presentation()
 
     add_title_slide(
@@ -42,6 +55,7 @@ def main():
             "目标：预测未来 30 分钟 207 个道路传感器的车速",
             "输入：过去 12 步（1 小时），输出：未来 6 步（30 分钟）",
             "数据：METR-LA，207 个传感器，2012 年 3–6 月，5 分钟采样",
+            "按时间先后划分训练/验证/测试集：70% / 10% / 20%",
             "难点：空间上相邻道路互相影响，时间上有早晚高峰等周期规律",
         ],
     )
@@ -52,8 +66,8 @@ def main():
         [
             "基础模型：GCN-GRU，GCN 负责空间邻居交流，GRU 负责时间记忆",
             "训练后冻结基础模型，测试阶段只更新很小的校准层",
-            "校准层：rFFT 拆解预测，分组修正幅度，并叠加逐传感器偏置",
-            "流式队列：预测先入队，等未来 6 步真实值出现后再更新，防止数据泄露",
+            "校准层：rFFT 得到 4 个频点，分为直流和其余频点 2 组，修正幅度与相位并叠加偏置",
+            "流式队列：预测先入队，等未来 6 步真实值出现后再更新",
         ],
     )
 
@@ -61,10 +75,10 @@ def main():
         prs,
         "主要结果",
         [
-            "干净测试集：MAE 6.7389 → 6.5930，相对提升 2.17%",
-            "周期漂移测试集：MAE 6.9971 → 6.8575，相对提升 1.99%",
-            "RMSE、MAPE 同步下降，说明误差整体减小",
-            "校准层参数量极小，适合 CPU 和在线更新",
+            result_line("原始测试集", clean),
+            result_line("漂移区间完整窗口", drift_only),
+            result_line("漂移实验全测试段", drift),
+            f"漂移边界窗口 {boundary['sample_count']} 个，单独列于报告；以上 MAE 只统计有效观测",
         ],
     )
 
@@ -72,11 +86,11 @@ def main():
         prs,
         "消融实验",
         [
-            "完整模型：6.5930",
-            "打开图平滑：6.6189，未带来提升，默认关闭",
-            "去掉幅度校准：6.6675，明显变差",
-            "去掉逐传感器偏置：6.6722，明显变差",
-            "去掉相位校准：6.5930，当前短窗口下影响很小",
+            f"完整模型：MAE {ablation['full']['mae']:.4f}",
+            f"打开图平滑：MAE {ablation['with_graph']['mae']:.4f}",
+            f"去掉幅度校准：MAE {ablation['no_amplitude']['mae']:.4f}",
+            f"去掉逐传感器偏置：MAE {ablation['no_bias']['mae']:.4f}",
+            f"去掉相位校准：MAE {ablation['no_phase']['mae']:.4f}",
         ],
     )
 
@@ -90,13 +104,13 @@ def main():
 
     add_bullet_slide(
         prs,
-        "分工与结论",
+        "预处理与结论",
         [
-            "A：数据清洗、邻接矩阵与窗口生成",
-            "B：GCN-GRU 基础模型与训练",
-            "C：频谱校准、偏置与流式队列",
-            "D：评估、消融、图表与报告",
-            "结论：轻量测试时校准能在不重训大模型的前提下稳定降低预测误差",
+            "METR-LA 中零值按缺测处理；训练损失与评估指标排除缺测标签",
+            "输入仅用历史观测前向填充；起始空缺使用训练集均值",
+            "均值、标准差只用训练集有效观测拟合",
+            "线上校准只在 6 步真值全部到达后更新",
+            "结论以重新训练后的原始测试与漂移实验结果为准",
         ],
     )
 

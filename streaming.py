@@ -28,14 +28,16 @@ class OnlineEvaluator:
         calibrated = self.calibrator(base)
         return base, calibrated
 
-    def update(self, x: torch.Tensor, base: torch.Tensor, target: torch.Tensor):
-        self.queue.append((x.detach(), base.detach(), target.detach()))
+    def update(self, x: torch.Tensor, base: torch.Tensor, target: torch.Tensor, mask: torch.Tensor):
+        self.queue.append((x.detach(), base.detach(), target.detach(), mask.detach()))
         if len(self.queue) <= self.queue_len:
             return
 
-        old_x, old_base, old_target = self.queue.popleft()
+        old_x, old_base, old_target, old_mask = self.queue.popleft()
+        if old_mask.sum().item() == 0:
+            return
         self.optimizer.zero_grad()
         calibrated = self.calibrator(old_base)
-        loss = torch.nn.functional.l1_loss(calibrated, old_target)
+        loss = ((calibrated - old_target).abs() * old_mask).sum() / old_mask.sum()
         loss.backward()
         self.optimizer.step()

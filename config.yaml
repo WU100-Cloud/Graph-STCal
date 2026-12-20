@@ -2,6 +2,7 @@ data:
   h5_path: data/metr-la.h5
   locations_path: data/graph_sensor_locations.csv
   raw_path: data/raw.npy
+  valid_path: data/valid.npy
   adj_path: data/adj.npy
   mean_path: data/means.npy
   std_path: data/stds.npy
@@ -27,7 +28,7 @@ train:
   patience: 8
 
 calibration:
-  groups: 4
+  groups: 2
   graph_alpha: 0.0
   lr: 0.005
   queue_len: 6

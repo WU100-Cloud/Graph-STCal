@@ -19,15 +19,19 @@ def set_seed(seed: int):
     np.random.seed(seed)
 
 
+def masked_mae(pred: torch.Tensor, target: torch.Tensor, mask: torch.Tensor):
+    return ((pred - target).abs() * mask).sum() / mask.sum().clamp_min(1.0)
+
+
 @torch.no_grad()
 def evaluate(model: nn.Module, loader: DataLoader, adj: torch.Tensor) -> float:
     model.eval()
     total = 0.0
     count = 0
-    for x, y in loader:
+    for x, y, mask in loader:
         pred = model(x, adj)
-        total += torch.nn.functional.l1_loss(pred, y, reduction="sum").item()
-        count += y.numel()
+        total += ((pred - y).abs() * mask).sum().item()
+        count += mask.sum().item()
     model.train()
     return total / count
 
@@ -45,16 +49,18 @@ def main():
 
     x_train = torch.from_numpy(train["x"])
     y_train = torch.from_numpy(train["y"])
+    mask_train = torch.from_numpy(train["mask"])
     x_val = torch.from_numpy(val["x"])
     y_val = torch.from_numpy(val["y"])
+    mask_val = torch.from_numpy(val["mask"])
 
     train_loader = DataLoader(
-        TensorDataset(x_train, y_train),
+        TensorDataset(x_train, y_train, mask_train),
         batch_size=train_cfg["batch_size"],
         shuffle=True,
     )
     val_loader = DataLoader(
-        TensorDataset(x_val, y_val),
+        TensorDataset(x_val, y_val, mask_val),
         batch_size=train_cfg["batch_size"],
         shuffle=False,
     )
@@ -81,10 +87,10 @@ def main():
         model.train()
         running = 0.0
         batches = 0
-        for x, y in train_loader:
+        for x, y, mask in train_loader:
             optimizer.zero_grad()
             pred = model(x, adj)
-            loss = torch.nn.functional.l1_loss(pred, y)
+            loss = masked_mae(pred, y, mask)
             loss.backward()
             optimizer.step()
             running += loss.item() * x.shape[0]

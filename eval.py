@@ -21,30 +21,34 @@ def denormalize(x: np.ndarray, means: np.ndarray, stds: np.ndarray) -> np.ndarra
     return x * stds[None, :, None] + means[None, :, None]
 
 
-def compute_metrics(pred: np.ndarray, target: np.ndarray, means, stds) -> dict:
+def compute_metrics(pred: np.ndarray, target: np.ndarray, means, stds, valid: np.ndarray) -> dict:
     pred_real = denormalize(pred, means, stds)
     target_real = denormalize(target, means, stds)
     error = pred_real - target_real
     abs_error = np.abs(error)
 
+    mask = valid.astype(bool)
     metrics = {
-        "mae": float(abs_error.mean()),
-        "rmse": float(np.sqrt((error**2).mean())),
+        "mae": float(abs_error[mask].mean()),
+        "rmse": float(np.sqrt((error[mask] ** 2).mean())),
+        "observed_count": int(mask.sum()),
     }
-    mask = target_real > 5.0
+    mask_mape = mask & (target_real > 5.0)
     metrics["mape"] = (
-        float((abs_error[mask] / target_real[mask]).mean() * 100.0) if mask.any() else 0.0
+        float((abs_error[mask_mape] / target_real[mask_mape]).mean() * 100.0)
+        if mask_mape.any() else 0.0
     )
 
     for h in range(target.shape[-1]):
-        metrics[f"mae_h{h + 1}"] = float(abs_error[:, :, h].mean())
-        metrics[f"rmse_h{h + 1}"] = float(np.sqrt((error[:, :, h] ** 2).mean()))
+        hmask = mask[:, :, h]
+        metrics[f"mae_h{h + 1}"] = float(abs_error[:, :, h][hmask].mean())
+        metrics[f"rmse_h{h + 1}"] = float(np.sqrt((error[:, :, h][hmask] ** 2).mean()))
     return metrics
 
 
-def make_loader(x: np.ndarray, y: np.ndarray, batch_size: int = 1) -> DataLoader:
+def make_loader(x: np.ndarray, y: np.ndarray, mask: np.ndarray, batch_size: int = 1) -> DataLoader:
     return DataLoader(
-        TensorDataset(torch.from_numpy(x), torch.from_numpy(y)),
+        TensorDataset(torch.from_numpy(x), torch.from_numpy(y), torch.from_numpy(mask)),
         batch_size=batch_size,
         shuffle=False,
     )
@@ -88,12 +92,13 @@ def make_calibrator(cfg: dict, num_nodes: int, adj_np: np.ndarray, **overrides):
 
 
 def evaluate_base(model, loader, adj):
-    preds, targets = [], []
+    preds, targets, masks = [], [], []
     with torch.no_grad():
-        for x, y in loader:
+        for x, y, mask in loader:
             preds.append(model(x, adj).numpy())
             targets.append(y.numpy())
-    return np.concatenate(preds), np.concatenate(targets)
+            masks.append(mask.numpy())
+    return np.concatenate(preds), np.concatenate(targets), np.concatenate(masks)
 
 
 def evaluate_online(model, calibrator, loader, adj, lr: float = 1e-4):
@@ -104,19 +109,21 @@ def evaluate_online(model, calibrator, loader, adj, lr: float = 1e-4):
         queue_len=loader.dataset.tensors[1].shape[-1],
         lr=lr,
     )
-    preds, targets = [], []
-    for x, y in loader:
+    preds, targets, masks = [], [], []
+    for x, y, mask in loader:
         base, calibrated = online.predict(x)
         preds.append(calibrated.numpy())
         targets.append(y.numpy())
-        online.update(x, base, y)
-    return np.concatenate(preds), np.concatenate(targets)
+        masks.append(mask.numpy())
+        online.update(x, base, y, mask)
+    return np.concatenate(preds), np.concatenate(targets), np.concatenate(masks)
 
 
 def load_drift_test(cfg: dict, model, adj, means, stds, splits):
     data_cfg = cfg["data"]
     drift_cfg = cfg["drift"]
     raw = np.load(ROOT / data_cfg["raw_path"])
+    valid = np.load(ROOT / data_cfg["valid_path"]).astype(np.float32)
     total_steps = int(splits["total_steps"])
     val_end = int(splits["val_end"])
 
@@ -137,23 +144,33 @@ def load_drift_test(cfg: dict, model, adj, means, stds, splits):
     x_test, y_test = build_windows(
         drifted_norm, test_origins, data_cfg["input_len"], data_cfg["output_len"]
     )
-    return make_loader(x_test, y_test)
+    _, mask_test = build_windows(valid, test_origins, data_cfg["input_len"], data_cfg["output_len"])
+    return make_loader(x_test, y_test, mask_test), test_origins, shift_start
+
+
+def drift_window_masks(origins: np.ndarray, horizon: int, shift_start: int) -> dict:
+    """Partition windows by whether their target timestamps cross the shift."""
+    return {
+        "pre_drift": origins + horizon - 1 < shift_start,
+        "boundary": (origins < shift_start) & (origins + horizon - 1 >= shift_start),
+        "drift_only": origins >= shift_start,
+    }
 
 
 def run_clean(cfg: dict):
     data_cfg = cfg["data"]
     model, adj, means, stds, _ = load_model_and_adj(cfg)
     test = np.load(ROOT / data_cfg["test_path"])
-    loader = make_loader(test["x"], test["y"])
+    loader = make_loader(test["x"], test["y"], test["mask"])
 
-    base_pred, target = evaluate_base(model, loader, adj)
-    base_metrics = compute_metrics(base_pred, target, means, stds)
+    base_pred, target, mask = evaluate_base(model, loader, adj)
+    base_metrics = compute_metrics(base_pred, target, means, stds, mask)
 
     calibrator = make_calibrator(cfg, base_pred.shape[1], np.load(ROOT / data_cfg["adj_path"]))
-    cal_pred, target = evaluate_online(
+    cal_pred, target, mask = evaluate_online(
         model, calibrator, loader, adj, lr=cfg["calibration"]["lr"]
     )
-    cal_metrics = compute_metrics(cal_pred, target, means, stds)
+    cal_metrics = compute_metrics(cal_pred, target, means, stds, mask)
 
     print_results("clean", base_metrics, cal_metrics)
     return {"base": base_metrics, "graph_stcal": cal_metrics}
@@ -162,26 +179,41 @@ def run_clean(cfg: dict):
 def run_drift(cfg: dict):
     data_cfg = cfg["data"]
     model, adj, means, stds, splits = load_model_and_adj(cfg)
-    loader = load_drift_test(cfg, model, adj, means, stds, splits)
+    loader, origins, shift_start = load_drift_test(cfg, model, adj, means, stds, splits)
 
-    base_pred, target = evaluate_base(model, loader, adj)
-    base_metrics = compute_metrics(base_pred, target, means, stds)
+    base_pred, target, mask = evaluate_base(model, loader, adj)
+    base_metrics = compute_metrics(base_pred, target, means, stds, mask)
 
     calibrator = make_calibrator(cfg, base_pred.shape[1], np.load(ROOT / data_cfg["adj_path"]))
-    cal_pred, target = evaluate_online(
+    cal_pred, target, mask = evaluate_online(
         model, calibrator, loader, adj, lr=cfg["calibration"]["lr"]
     )
-    cal_metrics = compute_metrics(cal_pred, target, means, stds)
+    cal_metrics = compute_metrics(cal_pred, target, means, stds, mask)
+
+    partitions = drift_window_masks(origins, data_cfg["output_len"], shift_start)
+    segmented = {}
+    for name, selected in partitions.items():
+        segmented[name] = {
+            "sample_count": int(selected.sum()),
+            "base": compute_metrics(base_pred[selected], target[selected], means, stds, mask[selected]),
+            "graph_stcal": compute_metrics(cal_pred[selected], target[selected], means, stds, mask[selected]),
+        }
 
     print_results("drift", base_metrics, cal_metrics)
-    return {"base": base_metrics, "graph_stcal": cal_metrics}
+    print_results("drift-only windows", segmented["drift_only"]["base"], segmented["drift_only"]["graph_stcal"])
+    return {
+        "base": base_metrics,
+        "graph_stcal": cal_metrics,
+        "shift_start_index": int(shift_start),
+        "segments": segmented,
+    }
 
 
 def run_ablation(cfg: dict):
     data_cfg = cfg["data"]
     model, adj, means, stds, _ = load_model_and_adj(cfg)
     test = np.load(ROOT / data_cfg["test_path"])
-    loader = make_loader(test["x"], test["y"])
+    loader = make_loader(test["x"], test["y"], test["mask"])
     adj_np = np.load(ROOT / data_cfg["adj_path"])
     num_nodes = test["x"].shape[1]
 
@@ -195,10 +227,10 @@ def run_ablation(cfg: dict):
     results = {}
     for name, overrides in variants.items():
         calibrator = make_calibrator(cfg, num_nodes, adj_np, **overrides)
-        pred, target = evaluate_online(
+        pred, target, mask = evaluate_online(
             model, calibrator, loader, adj, lr=cfg["calibration"]["lr"]
         )
-        results[name] = compute_metrics(pred, target, means, stds)
+        results[name] = compute_metrics(pred, target, means, stds, mask)
 
     print("\nAblation MAE (clean test):")
     for name, metrics in results.items():
