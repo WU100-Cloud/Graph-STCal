@@ -46,6 +46,7 @@ python -m venv .venv
 - `results_clean.json`、`results_drift.json`、`results_ablation.json`：指标结果。
 - `plots/`：MAE 对比图、消融图、预测曲线。
 - `实验结果.md`、`Graph-STCal_答辩.pptx`：由本次结果文件重新生成。
+- `Graph-STCal项目报告_修订版.docx`、`Graph-STCal答辩_修订版.pptx`：组员提交的正式报告与答辩材料。
 
 漂移实验的 `results_drift.json` 同时保存全测试段及 `segments` 下的未漂移窗口、跨注入边界窗口和漂移区间完整窗口指标。漂移区间指标只统计 6 个预测目标时间点全部位于扰动区间的窗口；在线校准器在整个测试流中连续更新。
 
